@@ -35,6 +35,7 @@ outputs_meteo/
 outputs_raw/
 outputs_diagnostics/
 saved_grids/
+poster/
 
 # OS
 .DS_Store

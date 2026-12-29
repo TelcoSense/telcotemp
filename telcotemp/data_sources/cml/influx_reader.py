@@ -1,4 +1,6 @@
 import json
+import warnings
+from influxdb_client.client.warnings import MissingPivotFunction
 from influxdb_client import InfluxDBClient
 import pandas as pd
 from telcotemp.data_sources.base import InfluxReader
@@ -44,7 +46,11 @@ class CMLInfluxReader(InfluxReader):
 
     def _query_frame(self, query, timeout_ms=10000):
         with InfluxDBClient(url=self.url, token=self.token, org=self.org, timeout=timeout_ms) as client:
-            result = client.query_api().query_data_frame(org=self.org, query=query)
+            # Keep long-form samples for duplicate detection in _pivot_samples
+            # and for the single-field daily quality scan.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", MissingPivotFunction)
+                result = client.query_api().query_data_frame(org=self.org, query=query)
         frames = result if isinstance(result, list) else [result]
         frames = [f for f in frames if isinstance(f, pd.DataFrame) and not f.empty]
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()

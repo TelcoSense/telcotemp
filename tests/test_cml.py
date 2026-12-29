@@ -1,6 +1,8 @@
 import logging
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import warnings
+from influxdb_client.client.warnings import MissingPivotFunction
 
 import numpy as np
 import pandas as pd
@@ -58,6 +60,22 @@ class QualityTests(unittest.TestCase):
         ambiguous = pd.concat([raw, raw.iloc[[1]]], ignore_index=True)
         self.assertTrue(reader._pivot_samples(ambiguous).Signal.isna().all())
         self.assertIn('timeSrc: "_start"', reader._build_query(START, STOP))
+
+    @patch("telcotemp.data_sources.cml.influx_reader.InfluxDBClient")
+    def test_long_form_query_only_filters_pivot_hint(self, client):
+        reader = CMLInfluxReader(self.cfg, logging.getLogger())
+
+        def query(**kwargs):
+            warnings.warn("long form", MissingPivotFunction)
+            warnings.warn("unrelated", RuntimeWarning)
+            return pd.DataFrame({"_value": [22]})
+
+        client.return_value.__enter__.return_value.query_api.return_value.query_data_frame.side_effect = query
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            self.assertEqual(reader._query_frame("sample")["_value"].item(), 22)
+            warnings.warn("outside query", MissingPivotFunction)
+        self.assertEqual([w.category for w in seen], [RuntimeWarning, MissingPivotFunction])
 
     def test_buffer_reuses_history_and_resets_on_filter_change(self):
         engine = CalculationEngine.__new__(CalculationEngine)

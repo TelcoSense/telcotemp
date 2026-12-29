@@ -7,6 +7,20 @@ import os
 matplotlib.use("Agg")
 
 
+# Snapshot from chmi-radar-data/config.py. Each color starts at its lower edge.
+TEMPERATURE_EDGES = (-50, *range(-40, 47, 2), 60)
+TEMPERATURE_COLORS = (
+    "#FFFFFF", "#F4F7F7", "#DAE5E5", "#C1D3D3", "#A7C1C1", "#8EAEAE",
+    "#A69AAE", "#8E8094", "#76657A", "#5D4A5F", "#453045", "#320057",
+    "#3F0B81", "#4C16AB", "#5A22D5", "#672DFF", "#0051FF", "#007CFF",
+    "#00A7FF", "#00D1FF", "#00FCFF", "#66BF20", "#86CD20", "#A5DA20",
+    "#C4E820", "#E4F520", "#FFFF80", "#FFE660", "#FFCD40", "#FFB320",
+    "#FF9A00", "#FF6E00", "#EE5200", "#DD3700", "#CD1C00", "#BC0000",
+    "#950021", "#AF004A", "#CA0074", "#E4009D", "#FF00C7", "#FF6AE2",
+    "#FF8BE2", "#FFABE2", "#FFCCE2",
+)
+
+
 class MapVisualizer:
     """Unified map visualization for both modes."""
 
@@ -15,7 +29,7 @@ class MapVisualizer:
         self.logger = logger
         self.vis = config.get_visualization()
         self.paths = config.get_paths()
-        self.scale_mode = self.vis.get("scale_mode", "dynamic")
+        self.scale_mode = self.vis.get("scale_mode", "static_chmi")
         self._default_colormap_cache = self._default_colormap()
         self._dynamic_scale_cache = {}
         self._fixed_scale_cache = {}
@@ -41,7 +55,9 @@ class MapVisualizer:
         :param show_boundary: Whether to display the boundary of the Czech Republic.
         """
         try:
-            if self.scale_mode == "dynamic":
+            if self.scale_mode == "static_chmi":
+                cmap, vmin, vmax, colormap_info = self._get_static_chmi_scale()
+            elif self.scale_mode == "dynamic":
                 cmap, vmin, vmax, colormap_info = self._get_dynamic_scale(grid_z)
             elif self.scale_mode == "static_cz_adaptive":
                 cmap, vmin, vmax, colormap_info = self._get_static_cz_adaptive_scale(
@@ -52,16 +68,20 @@ class MapVisualizer:
             else:
                 cmap, vmin, vmax, colormap_info = self._get_static_scale()
 
+            if self.scale_mode == "static_chmi":
+                norm = mcolors.BoundaryNorm(TEMPERATURE_EDGES, cmap.N, clip=True)
+            else:
+                norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+
             fig, ax = plt.subplots(figsize=(8, 4), frameon=False)
-            c = ax.pcolormesh(
+            ax.pcolormesh(
                 grid_x,
                 grid_y,
                 grid_z,
                 cmap=cmap,
                 shading="auto",
                 edgecolor="none",
-                vmin=vmin,
-                vmax=vmax,
+                norm=norm,
             )
             if show_boundary:
                 czech_rep.boundary.plot(ax=ax, linewidth=1, color="black")
@@ -117,6 +137,20 @@ class MapVisualizer:
         vmax = int(temperature_median) + 13
 
         return cmap, vmin, vmax, colormap_info
+
+    def _get_static_chmi_scale(self):
+        """Use the discrete bands in the CHMI 2 m air temperature overlay."""
+        if "static_chmi" not in self._fixed_scale_cache:
+            cmap = mcolors.ListedColormap(TEMPERATURE_COLORS, name="static_chmi")
+            cmap.set_bad("none")
+            legend = [
+                {"level": level, "color": color}
+                for level, color in zip(TEMPERATURE_EDGES[:-1], TEMPERATURE_COLORS, strict=True)
+            ]
+            self._fixed_scale_cache["static_chmi"] = (
+                cmap, TEMPERATURE_EDGES[0], TEMPERATURE_EDGES[-1], legend
+            )
+        return self._fixed_scale_cache["static_chmi"]
 
     def _get_static_scale(self):
         """

@@ -312,14 +312,20 @@ YYYY-MM-DD_HHMM_MEDIAN.png
 
 Supported `[visualization] scale_mode` values:
 
+- `static_chmi` (default) - 45 fixed color bands matching the CHMI 2 m temperature overlay in `chmi-radar-data`.
 - `dynamic` - builds a window around the current map median.
 - `static` - legacy wide fixed scale.
 - `static_cz` - fixed Czech-focused absolute temperature scale.
 - `static_cz_adaptive` - Czech palette with an adaptive display window for better contrast on narrow-range days.
 
-Use `static_cz` when strict visual comparability between maps matters most. Use
-`static_cz_adaptive` when preserving the Czech palette is useful but each map
-also needs stronger local contrast.
+The default applies to CML and meteo maps in both historical and realtime
+runs. Bands start at ?50 ?C, then every 2 ?C from ?40 through 46 ?C, with
+a final upper edge of 60 ?C. Each band includes its lower edge. For example,
+0 ?C through just below 2 ?C uses `#66BF20`. Values beyond the scale use the
+nearest end color. Missing cells remain transparent.
+
+For existing installations, set `scale_mode = static_chmi` under
+`[visualization]`. Choose `static_cz` to reproduce the previous default.
 
 ## Running
 

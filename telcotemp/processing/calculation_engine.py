@@ -19,6 +19,47 @@ import numpy as np
 import pandas as pd
 
 
+def _available_end(now):
+    """Exclusive end of the last hour available to both data sources."""
+    return (now - timedelta(minutes=90)).replace(
+        minute=0, second=0, microsecond=0
+    ) + timedelta(hours=1)
+
+
+def _run_continuous(engine, first_run, **filters):
+    hour = timedelta(hours=1)
+    cursor = None
+    if first_run:
+        cursor = _available_end(datetime.now(timezone.utc))
+        start = cursor - engine.config.get_startup_window()
+        engine.logger.info("Startup backfill [%s, %s)", start, cursor)
+        # One historical assessment for the entire backfill, with live output paths.
+        engine.process_time_range(start, cursor, dated_output=True, **filters)
+
+    engine.logger.info("Starting continuous processing")
+    last_cleanup = None
+    while True:
+        now = datetime.now(timezone.utc)
+        if now.hour == 3 and last_cleanup != now.date() and engine.map_cleanup.enabled:
+            engine.map_cleanup.cleanup_all_outputs()
+            last_cleanup = now.date()
+
+        end = _available_end(now)
+        if cursor is None:
+            cursor = end - hour
+        if cursor < end:
+            # Include every hour that became available during a long calculation.
+            engine.process_time_range(cursor, end, realtime=True, **filters)
+            cursor = end
+            continue
+
+        next_run = now.replace(minute=40, second=0, microsecond=0)
+        if next_run <= now:
+            next_run += hour
+        engine.logger.info("Next check at %s", next_run)
+        time.sleep((next_run - now).total_seconds())
+
+
 class CalculationEngine:
     """Unified calculation engine for both CML and Meteo modes."""
 
@@ -352,8 +393,10 @@ class CalculationEngine:
             return grid_x, grid_y, grid_pred
 
     def process_time_range(
-        self, start_time, end_time, filter_ids=None, *, realtime=False, historical_pairs=None
+        self, start_time, end_time, filter_ids=None, *, realtime=False, historical_pairs=None,
+        dated_output=False,
     ):
+        dated_output = dated_output or realtime
         if self.mode == "cml" and not realtime:
             if historical_pairs is None:
                 historical_pairs = self.data_source.assess_historical(start_time, end_time, filter_ids)
@@ -485,7 +528,7 @@ class CalculationEngine:
                     else paths.get("meteo_dir")
                 )
 
-                if realtime:
+                if dated_output:
                     output_dir = self.config.realtime_dir(output_dir, image_time)
 
                 self.visualizer.plot(
@@ -498,7 +541,7 @@ class CalculationEngine:
 
                 self.file_writer.save_grid(
                     grid_x, grid_y, grid_z, image_name,
-                    realtime_time=image_time if realtime else None,
+                    realtime_time=image_time if dated_output else None,
                 )
 
                 self.logger.debug(
@@ -521,105 +564,10 @@ class CalculationEngine:
     def data_processing_loop(
         self, first_run=False, start_time=None, end_time=None, filter_ids=None
     ):
-        if first_run:
-            self.logger.info(
-                f"[{self.mode.upper()}] First run: Processing data for the last week."
-            )
-
-            now = datetime.now(timezone.utc)
-            historical_end_time = now.replace(minute=0, second=0, microsecond=0)
-            historical_start_time = historical_end_time - timedelta(days=7)
-
-            self.process_historical_data(
-                historical_start_time, historical_end_time, filter_ids
-            )
-            self.logger.info(
-                f"[{self.mode.upper()}] Historical processing completed at {historical_end_time}"
-            )
-
-            now_updated = datetime.now(timezone.utc)
-            safe_processing_time = (now_updated - timedelta(minutes=90)).replace(
-                minute=0, second=0, microsecond=0
-            )
-
-            if historical_end_time < safe_processing_time:
-                gap_hours = int(
-                    (safe_processing_time - historical_end_time).total_seconds() / 3600
-                )
-                self.logger.info(
-                    f"[{self.mode.upper()}] Filling gap of {gap_hours} hours from "
-                    f"{historical_end_time} to {safe_processing_time}"
-                )
-                self.process_time_range(
-                    historical_end_time, safe_processing_time, filter_ids
-                )
-                self.logger.info(
-                    f"[{self.mode.upper()}] Gap filled, now at {safe_processing_time}"
-                )
-            else:
-                self.logger.info(
-                    f"[{self.mode.upper()}] No gap to fill, ready for continuous mode"
-                )
-
-            self.logger.info(f"[{self.mode.upper()}] Switching to continuous mode.")
-
-        elif start_time and end_time:
-            self.logger.info(
-                f"[{self.mode.upper()}] Processing time range: {start_time} to {end_time}"
-            )
+        if start_time and end_time:
             self.process_historical_data(start_time, end_time, filter_ids)
             return
-
-        self.logger.info(f"[{self.mode.upper()}] Starting continuous processing")
-
-        last_processed_time = None
-
-        while True:
-            now = datetime.now(timezone.utc)
-
-            if now.hour == 3 and self.map_cleanup.enabled:
-                self.logger.info(f"[{self.mode.upper()}] Running daily map cleanup")
-                self.map_cleanup.cleanup_all_outputs()
-
-            safe_processing_time = (now - timedelta(minutes=90)).replace(
-                minute=0, second=0, microsecond=0
-            )
-
-            if last_processed_time != safe_processing_time:
-                self.logger.info(
-                    f"[{self.mode.upper()}] Processing safe time window: "
-                    f"{safe_processing_time.strftime('%Y-%m-%d %H:00')}"
-                )
-
-                self.process_time_range(
-                    safe_processing_time,
-                    safe_processing_time + timedelta(hours=1),
-                    filter_ids,
-                    realtime=True,
-                )
-                last_processed_time = safe_processing_time
-            else:
-                self.logger.info(
-                    f"[{self.mode.upper()}] Time {safe_processing_time.strftime('%Y-%m-%d %H:00')} "
-                    f"already processed, waiting for next hour."
-                )
-
-            now = datetime.now(timezone.utc)
-            next_run_minute = 40
-
-            if now.minute < next_run_minute:
-                next_run = now.replace(minute=next_run_minute, second=0, microsecond=0)
-            else:
-                next_run = (now + timedelta(hours=1)).replace(
-                    minute=next_run_minute, second=0, microsecond=0
-                )
-
-            sleep_seconds = (next_run - now).total_seconds()
-            self.logger.info(
-                f"[{self.mode.upper()}] Sleeping {sleep_seconds/60:.1f} minutes "
-                f"until {next_run.strftime('%H:%M')}"
-            )
-            time.sleep(sleep_seconds)
+        _run_continuous(self, first_run, filter_ids=filter_ids)
 
 
 class CombinedCalculationEngine:
@@ -670,7 +618,8 @@ class CombinedCalculationEngine:
         return target_time + timedelta(hours=1, minutes=30)
 
     def process_time_range(
-        self, start_time, end_time, cml_filter_ids=None, meteo_filter_ids=None, *, realtime=False
+        self, start_time, end_time, cml_filter_ids=None, meteo_filter_ids=None,
+        *, realtime=False, dated_output=False,
     ):
         self.logger.info(
             f"[COMBINED] Processing time range: {start_time} to {end_time}"
@@ -701,19 +650,20 @@ class CombinedCalculationEngine:
                 )
                 self.cml_engine.process_time_range(
                     hour_start, hour_end, cml_filter_ids, realtime=realtime,
-                    historical_pairs=historical_pairs,
+                    historical_pairs=historical_pairs, dated_output=dated_output,
                 )
             else:
                 cml_thread = threading.Thread(
                     target=self.cml_engine.process_time_range,
                     args=(hour_start, hour_end, cml_filter_ids),
-                    kwargs={"realtime": realtime, "historical_pairs": historical_pairs},
+                    kwargs={"realtime": realtime, "historical_pairs": historical_pairs,
+                            "dated_output": dated_output},
                     name="CML-Thread",
                 )
                 meteo_thread = threading.Thread(
                     target=self.meteo_engine.process_time_range,
                     args=(hour_start, hour_end, meteo_filter_ids),
-                    kwargs={"realtime": realtime},
+                    kwargs={"realtime": realtime, "dated_output": dated_output},
                     name="Meteo-Thread",
                 )
 
@@ -728,7 +678,7 @@ class CombinedCalculationEngine:
                 if diag_conf["enable_bias_report"] and (realtime or historical_pairs):
                     self.logger.info("[COMBINED] Bias report enabled")
                     out_dir = diag_conf["bias_report_dir"]
-                    if realtime:
+                    if realtime or dated_output:
                         out_dir = self.config.realtime_dir(out_dir, hour_start)
                     report = run_bias_report(
                         cml_engine=self.cml_engine,
@@ -773,108 +723,8 @@ class CombinedCalculationEngine:
         cml_filter_ids=None,
         meteo_filter_ids=None,
     ):
-        if first_run:
-            self.logger.debug(
-                "[COMBINED] First run: Processing data for the last week."
-            )
-
-            now = datetime.now(timezone.utc)
-            historical_end_time = now.replace(minute=0, second=0, microsecond=0)
-            historical_start_time = historical_end_time - timedelta(days=7)
-
-            self.process_historical_data(
-                historical_start_time,
-                historical_end_time,
-                cml_filter_ids,
-                meteo_filter_ids,
-            )
-            self.logger.debug(
-                f"[COMBINED] Historical processing completed at {historical_end_time}"
-            )
-
-            now_updated = datetime.now(timezone.utc)
-            safe_start_time = (now_updated - timedelta(minutes=90)).replace(
-                minute=0, second=0, microsecond=0
-            )
-
-            if historical_end_time < safe_start_time:
-                gap_hours = int(
-                    (safe_start_time - historical_end_time).total_seconds() / 3600
-                )
-                self.logger.debug(
-                    f"[COMBINED] Filling gap of {gap_hours} hours from "
-                    f"{historical_end_time} to {safe_start_time}"
-                )
-                self.process_time_range(
-                    historical_end_time,
-                    safe_start_time,
-                    cml_filter_ids,
-                    meteo_filter_ids,
-                )
-                self.logger.debug(f"[COMBINED] Gap filled, now at {safe_start_time}")
-            else:
-                self.logger.debug(
-                    "[COMBINED] No gap to fill, ready for continuous mode"
-                )
-
-            self.logger.debug("[COMBINED] Switching to continuous mode.")
-
-        elif start_time and end_time:
-            self.logger.debug(
-                f"[COMBINED] Processing time range: {start_time} to {end_time}"
-            )
-            self.process_historical_data(
-                start_time, end_time, cml_filter_ids, meteo_filter_ids
-            )
+        filters = dict(cml_filter_ids=cml_filter_ids, meteo_filter_ids=meteo_filter_ids)
+        if start_time and end_time:
+            self.process_historical_data(start_time, end_time, **filters)
             return
-
-        self.logger.debug(
-            "[COMBINED] Starting continuous processing (both CML and Meteo)"
-        )
-
-        last_processed_time = None
-
-        while True:
-            now = datetime.now(timezone.utc)
-            if now.hour == 3 and self.map_cleanup.enabled:
-                self.logger.debug("[COMBINED] Running daily map cleanup")
-                self.map_cleanup.cleanup_all_outputs()
-
-            safe_start_time = (now - timedelta(minutes=90)).replace(
-                minute=0, second=0, microsecond=0
-            )
-
-            if last_processed_time != safe_start_time:
-                self.logger.debug(
-                    f"[COMBINED] Processing safe time window: {safe_start_time.strftime('%Y-%m-%d %H:00')}"
-                )
-
-                self.process_time_range(
-                    safe_start_time,
-                    safe_start_time + timedelta(hours=1),
-                    cml_filter_ids,
-                    meteo_filter_ids,
-                    realtime=True,
-                )
-                last_processed_time = safe_start_time
-            else:
-                self.logger.info(
-                    f"[COMBINED] Window {safe_start_time.strftime('%Y-%m-%d %H:00')} already processed, waiting."
-                )
-
-            now = datetime.now(timezone.utc)
-            next_run_minute = 40
-
-            if now.minute < next_run_minute:
-                next_run = now.replace(minute=next_run_minute, second=0, microsecond=0)
-            else:
-                next_run = (now + timedelta(hours=1)).replace(
-                    minute=next_run_minute, second=0, microsecond=0
-                )
-
-            sleep_seconds = (next_run - now).total_seconds()
-            self.logger.info(
-                f"[COMBINED] Sleeping {sleep_seconds/60:.1f} minutes until {next_run.strftime('%H:%M')} UTC time"
-            )
-
-            time.sleep(sleep_seconds)
+        _run_continuous(self, first_run, **filters)

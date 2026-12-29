@@ -80,7 +80,10 @@ Examples:
   # Combined mode (default) - continuous processing
   python run.py
   
-  # Combined mode - process last week
+  # Combined mode - backfill and continue hourly
+  python run.py --first
+
+  # Combined mode - process last week once
   python run.py --first_run
   
   # Combined mode - specific time range
@@ -103,7 +106,13 @@ Examples:
             default="combined",
             help="Data source mode: cml, meteo, or combined (default: combined)",
         )
-        parser.add_argument(
+        startup = parser.add_mutually_exclusive_group()
+        startup.add_argument(
+            "--first",
+            action="store_true",
+            help="Backfill [realtime] startup_window, then continue hourly (default mode: combined)",
+        )
+        startup.add_argument(
             "--first_run",
             action="store_true",
             help="Process hourly maps for the last week",
@@ -143,7 +152,7 @@ Examples:
         if args.start_time is not None or args.end_time is not None:
             if not (args.start_time and args.end_time):
                 parser.error("--start_time and --end_time must be supplied together")
-            if args.continuous or args.first_run:
+            if args.continuous or args.first_run or args.first:
                 parser.error("Choose either an explicit UTC range or a runtime mode")
             try:
                 start, end = [datetime.datetime.strptime(t, "%Y-%m-%d %H:%M")
@@ -152,6 +161,8 @@ Examples:
                 parser.error("Use YYYY-MM-DD HH:00 for UTC times")
             if start.minute or end.minute or start >= end:
                 parser.error("Use whole UTC hours with start strictly before end")
+            args.start_time = start.replace(tzinfo=datetime.timezone.utc)
+            args.end_time = end.replace(tzinfo=datetime.timezone.utc)
         return args
 
     def run(self, args=None):
@@ -167,121 +178,38 @@ Examples:
 
             self.logger.info(f"Starting in {args.mode.upper()} mode")
 
-            # Handle filter IDs based on mode
+            def split_ids(value):
+                return [item.strip() for item in value.split(",")] if value else None
+
             if args.mode == "combined":
-                cml_filter_ids = None
-                meteo_filter_ids = None
-
-                if args.cml_filter_ids:
-                    cml_filter_ids = [
-                        fid.strip() for fid in args.cml_filter_ids.split(",")
-                    ]
-                    self.logger.info(f"CML filter: {cml_filter_ids}")
-
-                if args.meteo_filter_ids:
-                    meteo_filter_ids = [
-                        fid.strip() for fid in args.meteo_filter_ids.split(",")
-                    ]
-                    self.logger.info(f"Meteo filter: {meteo_filter_ids}")
-
-                # Process based on arguments
-                if args.first_run:
-                    # Process last week
-                    end_time = datetime.datetime.now(datetime.timezone.utc).replace(
-                        minute=0, second=0, microsecond=0
-                    )
-                    start_time = end_time - datetime.timedelta(days=7)
-                    self.logger.info(
-                        f"Processing last week: {start_time} to {end_time}"
-                    )
-                    self.calculation_engine.process_time_range(
-                        start_time, end_time, cml_filter_ids, meteo_filter_ids
-                    )
-
-                elif args.start_time and args.end_time:
-                    # Process specific time range
-                    try:
-                        start_time = datetime.datetime.strptime(
-                            args.start_time, "%Y-%m-%d %H:%M"
-                        ).replace(tzinfo=datetime.timezone.utc)
-                        end_time = datetime.datetime.strptime(
-                            args.end_time, "%Y-%m-%d %H:%M"
-                        ).replace(tzinfo=datetime.timezone.utc)
-
-                        self.logger.info(
-                            f"Processing time range: {start_time} to {end_time}"
-                        )
-                        self.calculation_engine.process_time_range(
-                            start_time, end_time, cml_filter_ids, meteo_filter_ids
-                        )
-                    except ValueError as e:
-                        self.logger.error(f"Invalid time format: {e}")
-                        self.logger.error("Use format: YYYY-MM-DD HH:MM")
-                        sys.exit(1)
-                else:
-                    # Default: Continuous processing
-                    self.logger.info("Starting continuous processing (default mode)")
-                    self.calculation_engine.data_processing_loop(
-                        first_run=False,
-                        cml_filter_ids=cml_filter_ids,
-                        meteo_filter_ids=meteo_filter_ids,
-                    )
-
+                filters = {
+                    "cml_filter_ids": split_ids(args.cml_filter_ids),
+                    "meteo_filter_ids": split_ids(args.meteo_filter_ids),
+                }
             else:
-                # Single mode (CML or Meteo)
-                filter_ids = None
-                if args.filter_ids:
-                    filter_ids = [fid.strip() for fid in args.filter_ids.split(",")]
-                    id_type = "link_ids" if args.mode == "cml" else "station_ids"
-                    self.logger.info(f"Filtering by {id_type}: {filter_ids}")
+                filters = {"filter_ids": split_ids(args.filter_ids)}
 
-                # Determine execution mode
-                if args.continuous:
-                    # Continuous processing loop
-                    self.logger.info("Starting continuous processing loop")
-                    self.calculation_engine.data_processing_loop(
-                        first_run=args.first_run, filter_ids=filter_ids
-                    )
-
-                elif args.first_run:
-                    # Process last week
-                    end_time = datetime.datetime.now(datetime.timezone.utc).replace(
-                        minute=0, second=0, microsecond=0
-                    )
-                    start_time = end_time - datetime.timedelta(days=7)
-                    self.logger.info(
-                        f"Processing last week: {start_time} to {end_time}"
-                    )
-                    self.calculation_engine.process_time_range(
-                        start_time, end_time, filter_ids
-                    )
-
-                elif args.start_time and args.end_time:
-                    # Process specific time range
-                    try:
-                        start_time = datetime.datetime.strptime(
-                            args.start_time, "%Y-%m-%d %H:%M"
-                        ).replace(tzinfo=datetime.timezone.utc)
-                        end_time = datetime.datetime.strptime(
-                            args.end_time, "%Y-%m-%d %H:%M"
-                        ).replace(tzinfo=datetime.timezone.utc)
-
-                        self.logger.info(
-                            f"Processing time range: {start_time} to {end_time}"
-                        )
-                        self.calculation_engine.process_time_range(
-                            start_time, end_time, filter_ids
-                        )
-                    except ValueError as e:
-                        self.logger.error(f"Invalid time format: {e}")
-                        self.logger.error("Use format: YYYY-MM-DD HH:MM")
-                        sys.exit(1)
-
-                else:
-                    self.logger.error(
-                        "Specify --first_run, --continuous, or both --start_time and --end_time"
-                    )
-                    sys.exit(1)
+            if args.first or args.continuous:
+                self.calculation_engine.data_processing_loop(
+                    first_run=args.first or args.first_run, **filters
+                )
+            elif args.first_run:
+                # Preserve the legacy seven-day, one-shot historical command.
+                end = datetime.datetime.now(datetime.timezone.utc).replace(
+                    minute=0, second=0, microsecond=0
+                )
+                self.calculation_engine.process_time_range(
+                    end - datetime.timedelta(days=7), end, **filters
+                )
+            elif args.start_time and args.end_time:
+                self.calculation_engine.process_time_range(args.start_time, args.end_time, **filters)
+            elif args.mode == "combined":
+                self.calculation_engine.data_processing_loop(**filters)
+            else:
+                self.logger.error(
+                    "Specify --first, --first_run, --continuous, or both --start_time and --end_time"
+                )
+                sys.exit(1)
 
             self.logger.info("Processing completed")
         except KeyboardInterrupt:

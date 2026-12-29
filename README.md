@@ -130,6 +130,7 @@ Important sections in `configs/config.ini`:
 - `[logging]` - log level, rotating log file, and log format.
 - `[diagnostics]` - optional CML-versus-meteo bias reports.
 - `[paths]` - country boundary, DEM, CML output directory, meteo output directory, color-scale directory, and grid directory.
+- `[realtime]` - initial lookback for `--first`.
 - `[cleanup]` - daily cleanup of old PNG maps in continuous mode.
 - `[visualization]` - map color scale and level settings.
 - `[ml]` - CML model artifact selection, sequence grouping, device, batching, roof merge, and bias offset.
@@ -205,7 +206,7 @@ TelcoTemp still computes its own ten-minute means from InfluxDB. Verify SQL
 endpoint assignments against the inventory when replaying old periods.
 
 **Historical calls** assess the requested links once across the requested
-UTC interval, including in combined mode and the seven-day backfill.
+UTC interval, including in combined mode and the startup backfill.
 The assessment uses additional read-only queries in daily batches. It
 does not include the model lookback before the start time. With explicit
 link IDs, SQL resolves the selected endpoints for the assessment.
@@ -335,6 +336,9 @@ Supply both UTC bounds as whole hours in `YYYY-MM-DD HH:00` format. The end is e
 # Combined mode, continuous processing
 python run.py
 
+# Combined mode, backfill and continue hourly
+python run.py --first
+
 # Combined mode, process the last seven days once
 python run.py --first_run
 
@@ -363,7 +367,24 @@ python run.py --mode meteo --start_time "2026-01-01 00:00" --end_time "2026-01-0
 python run.py --mode meteo --start_time "2026-01-01 00:00" --end_time "2026-01-01 03:00" --filter_ids "LKCB,LKKV"
 ```
 
-Single-source modes require one execution selector: `--first_run`,
+Use `python run.py --first` for combined CML and CHMI startup. The initial
+range ends after the latest hour that has passed the 90-minute availability
+delay. For example, a start at 12:40 UTC includes the 11:00?12:00 map. The
+backfill uses one historical CML assessment. Any hours that become available
+during the backfill are processed in order before the next hourly wait.
+Both phases use the dated output folders.
+
+Set the initial lookback independently of cleanup in `configs/config.ini`.
+Positive whole hours and days are supported, for example `12h` or `7d`.
+The default is seven days. The legacy `--first_run` alone still processes
+the previous seven days once and exits.
+
+```ini
+[realtime]
+startup_window = 7d
+```
+
+Single-source modes accept `--first`, `--first_run`,
 `--continuous`, or both `--start_time` and `--end_time`. Combined mode defaults
 to continuous processing when no time selector is provided.
 
@@ -397,7 +418,7 @@ meteo_dir = outputs_meteo
 saved_grids_dir = saved_grids
 ```
 
-Explicit historical ranges and the initial seven-day backfill keep the flat
+Explicit historical ranges and the one-shot `--first_run` keep the flat
 product directories, independent of `output_root`. Existing files stay in
 place. The rotating log and InfluxDB writes are unaffected.
 

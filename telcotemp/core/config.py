@@ -1,7 +1,8 @@
 import ast
 import configparser
 import os
-from datetime import timezone
+import re
+from datetime import timedelta, timezone
 from pathlib import Path
 
 
@@ -72,6 +73,14 @@ class AppConfig:
             return root
         utc = timestamp.astimezone(timezone.utc)
         return root / utc.strftime("%Y-%m") / utc.strftime("%d")
+
+    def get_startup_window(self):
+        value = self.config.get("realtime", "startup_window", fallback="7d").strip()
+        match = re.fullmatch(r"([1-9][0-9]*)([hd])", value)
+        if not match:
+            raise ValueError("[realtime] startup_window must be positive hours or days, e.g. 12h or 7d")
+        count, unit = match.groups()
+        return timedelta(hours=int(count) * (24 if unit == "d" else 1))
 
     def get_cleanup_config(self):
         """Get map cleanup configuration."""

@@ -294,6 +294,8 @@ def run_bias_report(
     start_time,
     end_time,
     out_dir: str,
+    realtime=False,
+    historical_pairs=None,
     cml_filter_ids=None,
     meteo_filter_ids=None,
     spatial_match_enabled: bool = True,
@@ -308,7 +310,9 @@ def run_bias_report(
 
     # Use the same filtered history as the map after both worker threads finish.
     ml_cfg = cml_engine.ml_cfg
-    cml_df = cml_engine._get_prepared_cml_window(start_time, end_time, cml_filter_ids)
+    cml_df = cml_engine._get_prepared_cml_window(
+        start_time, end_time, cml_filter_ids, realtime=realtime, historical_pairs=historical_pairs
+    )
 
     cml_df = temperature_predict(
         cml_df,

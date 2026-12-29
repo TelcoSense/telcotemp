@@ -94,7 +94,9 @@ class CalculationEngine:
         self._cml_buffer_end = None
         self._cml_buffer_filter_key = None
 
-    def _get_prepared_cml_window(self, start_time, end_time, filter_ids=None):
+    def _get_prepared_cml_window(
+        self, start_time, end_time, filter_ids=None, *, realtime=False, historical_pairs=None
+    ):
         window_start = start_time - self.ml_lookback
         window_end = end_time
         filter_key = self._filter_key(filter_ids)
@@ -146,7 +148,17 @@ class CalculationEngine:
         self._cml_buffer_start = window_start
         self._cml_buffer_end = window_end
         self._cml_buffer_filter_key = filter_key
-        return self._cml_buffer.copy()
+        # Keep the buffer independent of rolling decisions so recovered links
+        # can use their full history and historical runs never inherit live bans.
+        window = self._cml_buffer.copy()
+        if realtime:
+            screen = self.data_source.realtime_quality
+            screen.refresh(start_time)
+            window = screen.apply(window)
+        elif historical_pairs is not None and not window.empty:
+            keys = pd.MultiIndex.from_frame(window[["Link_ID", "Model"]])
+            window = window.loc[keys.isin(historical_pairs)].copy()
+        return window
 
     def _dedupe_points_for_kriging(self, df, temp_column: str):
         """Reduce duplicate/near-duplicate measurement locations before kriging.
@@ -339,7 +351,15 @@ class CalculationEngine:
             grid_pred[mask] = model.predict(X_pred).ravel()
             return grid_x, grid_y, grid_pred
 
-    def process_time_range(self, start_time, end_time, filter_ids=None, *, realtime=False):
+    def process_time_range(
+        self, start_time, end_time, filter_ids=None, *, realtime=False, historical_pairs=None
+    ):
+        if self.mode == "cml" and not realtime:
+            if historical_pairs is None:
+                historical_pairs = self.data_source.assess_historical(start_time, end_time, filter_ids)
+            if not historical_pairs:
+                self.logger.warning("No eligible CML pairs in historical interval")
+                return
         current_time = start_time
 
         while current_time < end_time:
@@ -351,7 +371,8 @@ class CalculationEngine:
                 ml_cfg = self.ml_cfg
                 if self.data_source.supports_ml_prediction() and ml_cfg:
                     df = self._get_prepared_cml_window(
-                        current_time, fetch_end, filter_ids
+                        current_time, fetch_end, filter_ids, realtime=realtime,
+                        historical_pairs=historical_pairs,
                     )
                 else:
                     df = self.data_source.fetch_data(current_time, fetch_end)
@@ -391,6 +412,8 @@ class CalculationEngine:
                                 "[%s] ML prediction returned no rows. Check [ml] technologies, seq_len/sample_minutes, and artifact compatibility.",
                                 self.mode.upper(),
                             )
+                            current_time += timedelta(hours=1)
+                            continue
                     else:
                         self.logger.warning(
                             f"[{self.mode.upper()}] ML config not found, skipping prediction"
@@ -653,6 +676,11 @@ class CombinedCalculationEngine:
             f"[COMBINED] Processing time range: {start_time} to {end_time}"
         )
 
+        historical_pairs = None
+        if not realtime:
+            historical_pairs = self.cml_engine.data_source.assess_historical(
+                start_time, end_time, cml_filter_ids
+            )
         current_time = start_time
 
         while current_time < end_time:
@@ -672,13 +700,14 @@ class CombinedCalculationEngine:
                     f"Processing CML only for now."
                 )
                 self.cml_engine.process_time_range(
-                    hour_start, hour_end, cml_filter_ids, realtime=realtime
+                    hour_start, hour_end, cml_filter_ids, realtime=realtime,
+                    historical_pairs=historical_pairs,
                 )
             else:
                 cml_thread = threading.Thread(
                     target=self.cml_engine.process_time_range,
                     args=(hour_start, hour_end, cml_filter_ids),
-                    kwargs={"realtime": realtime},
+                    kwargs={"realtime": realtime, "historical_pairs": historical_pairs},
                     name="CML-Thread",
                 )
                 meteo_thread = threading.Thread(
@@ -696,7 +725,7 @@ class CombinedCalculationEngine:
 
                 diag_conf = self.config.get_diagnostics_config()
 
-                if diag_conf["enable_bias_report"]:
+                if diag_conf["enable_bias_report"] and (realtime or historical_pairs):
                     self.logger.info("[COMBINED] Bias report enabled")
                     out_dir = diag_conf["bias_report_dir"]
                     if realtime:
@@ -707,6 +736,8 @@ class CombinedCalculationEngine:
                         start_time=hour_start,
                         end_time=hour_end,
                         out_dir=out_dir,
+                        realtime=realtime,
+                        historical_pairs=historical_pairs,
                         cml_filter_ids=cml_filter_ids,
                         meteo_filter_ids=meteo_filter_ids,
                         spatial_match_enabled=diag_conf["spatial_match_enabled"],

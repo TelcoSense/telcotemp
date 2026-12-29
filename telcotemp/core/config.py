@@ -155,15 +155,18 @@ class AppConfig:
         }
 
     def get_cml_config(self):
-        """Returns CML-specific runtime filtering config."""
-        if "cml" not in self.config:
-            return {
-                "exclude_cmls_path": "",
-            }
-
-        cml = self.config["cml"]
+        """The manual list and periodic realtime screening are independent."""
+        days = self.config.getint("cml", "quality_window_days", fallback=14)
+        interval = self.config.getint("cml", "quality_refresh_days", fallback=1)
+        if days < 5 or not 1 <= interval <= days:
+            raise ValueError("Require quality_window_days >= 5 and 1 <= quality_refresh_days <= window")
         return {
-            "exclude_cmls_path": cml.get("exclude_cmls_path", ""),
+            "exclude_cmls_path": self.config.get("cml", "exclude_cmls_path", fallback=""),
+            "realtime_quality_enabled": self.config.getboolean(
+                "cml", "realtime_quality_enabled", fallback=True
+            ),
+            "quality_window_days": days,
+            "quality_refresh_days": interval,
         }
 
     # --- DATABASE / MYSQL ---

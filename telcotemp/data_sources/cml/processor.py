@@ -1,5 +1,6 @@
 from telcotemp.data_sources.base import DataSource
 from .quality import filter_samples
+from .realtime_quality import RealtimeQuality, daily_summary, rejected_endpoints
 from .influx_reader import CMLInfluxReader
 from pyproj import Transformer
 from pathlib import Path
@@ -14,6 +15,7 @@ class CMLDataSource(DataSource):
         super().__init__(config, logger)
         self.influx_reader = CMLInfluxReader(config, logger)
         self.metadata_provider = metadata_provider
+        self.realtime_quality = RealtimeQuality(config.get_cml_config(), self.influx_reader, logger)
         self.exclude_cml_ids = self._load_excluded_cml_ids()
 
         (
@@ -72,8 +74,8 @@ class CMLDataSource(DataSource):
         """Fetch CML data from InfluxDB."""
         return self.influx_reader.read(start_time, end_time)
 
-    def prepare_data(self, df, filter_ids=None):
-        """Join SQL endpoints, screen paired observations and compute model features."""
+    def _screen_pairs(self, df, filter_ids=None):
+        """Validate endpoint metadata, selection, the annual mask and paired samples."""
         if df.empty:
             return df
 
@@ -111,7 +113,13 @@ class CMLDataSource(DataSource):
         df = df.merge(metadata_df, on="IP", how="inner", validate="many_to_one")
 
         # Drop rows without metadata
-        df = df.dropna(subset=["Latitude", "Longitude", "Link_ID"])
+        df = df.dropna(subset=["Latitude", "Longitude", "Link_ID"]).copy()
+        for column in ("Latitude", "Longitude", "Azimuth", "Altitude"):
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+        df = df.loc[
+            df["Latitude"].between(-90, 90) & df["Longitude"].between(-180, 180)
+            & np.isfinite(df["Altitude"]) & df["Azimuth"].between(0, 360)
+        ].copy()
 
         if df.empty:
             self.logger.warning("No data after metadata enrichment")
@@ -147,6 +155,54 @@ class CMLDataSource(DataSource):
         before = len(df)
         df = filter_samples(df)
         self.logger.info("CML quality checks retained %d of %d rows", len(df), before)
+        return df
+
+    def assess_historical(self, start, end, filter_ids=None):
+        """Assess the requested interval once, retaining only compact daily statistics."""
+        ips = None
+        if filter_ids:
+            ids = {int(i) for i in filter_ids if str(i).strip()} - {
+                int(i) for i in self.exclude_cml_ids if i.isdigit()
+            }
+            if not ids:
+                return frozenset()
+            ips = self.metadata_provider.selected_ips(ids)
+            if not ips:
+                return frozenset()
+
+        cursor = pd.Timestamp(start).tz_convert("UTC")
+        stop = pd.Timestamp(end).tz_convert("UTC")
+        hourly = stop - cursor >= pd.Timedelta(days=1)
+        summaries = []
+        candidates = set()
+        endpoint_links = {}
+        while cursor < stop:
+            until = min(stop, cursor.normalize() + pd.Timedelta(days=1))
+            raw = self.influx_reader.read_historical_quality(cursor, until, ips, hourly=hourly)
+            pairs = self._screen_pairs(raw, filter_ids)
+            if not pairs.empty:
+                endpoints = pairs[["IP", "Model", "Link_ID"]].drop_duplicates()
+                for ip, model, link in endpoints.itertuples(index=False, name=None):
+                    candidates.add((link, model))
+                    endpoint_links[ip, model] = (link, model)
+                if hourly and until - cursor >= pd.Timedelta(hours=18):
+                    summaries.append(daily_summary(pairs))
+            cursor = until
+
+        rejected = set()
+        if summaries:
+            bad = rejected_endpoints(summaries, require_evidence=False)
+            rejected = {endpoint_links[key] for key in bad}
+        allowed = frozenset(candidates - rejected)
+        self.logger.info(
+            "Historical CML screen [%s, %s): %d link/model pairs with valid data, %d rejected",
+            start, end, len(candidates), len(rejected),
+        )
+        return allowed
+
+    def prepare_data(self, df, filter_ids=None):
+        """Join SQL endpoints, screen paired observations and compute model features."""
+        df = self._screen_pairs(df, filter_ids)
         if df.empty:
             return df
 

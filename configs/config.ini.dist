@@ -84,6 +84,10 @@ bias_offset = 0.0
 ; metadata enrichment and before ML inference.
 ; Historical hour masks and paired sample checks apply automatically.
 exclude_cmls_path =
+; Reassess temperature sensors using complete UTC days in continuous mode.
+realtime_quality_enabled = true
+quality_window_days = 14
+quality_refresh_days = 1
 
 ; GRID COMPUTATION CONFIGURATION
 [grid]

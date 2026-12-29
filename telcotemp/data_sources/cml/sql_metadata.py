@@ -11,6 +11,15 @@ class CMLMetadataProvider(MetadataProvider):
         self.logger = logger
         self._cache = {}
 
+    def selected_ips(self, link_ids):
+        """Limit the historical screening read to the requested SQL links."""
+        query = text(
+            "SELECT IP_address_A, IP_address_B FROM cml_metadata.links WHERE ID IN :ids"
+        ).bindparams(bindparam("ids", expanding=True))
+        with self.engine.connect() as conn:
+            rows = conn.execute(query, {"ids": list(link_ids)})
+            return sorted({ip for row in rows for ip in row if ip})
+
     def fetch_metadata(self, ips):
         """Fetch metadata for CML IPs."""
         t0 = time.perf_counter()

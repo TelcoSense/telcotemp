@@ -204,10 +204,67 @@ recheck. Bit 0 represents midnight UTC. The file contains no IP addresses.
 TelcoTemp still computes its own ten-minute means from InfluxDB. Verify SQL
 endpoint assignments against the inventory when replaying old periods.
 
-**Outside the survey**, including current live runs, the window checks and
-any manual exclusions still apply. The annual decisions do not carry over.
-Short windows alone cannot detect persistent flat sensors, hardware changes
-or all spikes hidden by averaging. For a new survey, follow
+**Historical calls** assess the requested links once across the requested
+UTC interval, including in combined mode and the seven-day backfill.
+The assessment uses additional read-only queries in daily batches. It
+does not include the model lookback before the start time. With explicit
+link IDs, SQL resolves the selected endpoints for the assessment.
+
+For ranges shorter than 24 hours, the assessment checks the configured
+aggregation windows (normally ten minutes). Longer ranges use the last
+temperature and signal readings per hour. A link and radio family must
+have at least one valid paired observation. The assessment checks SQL
+endpoint assignments, valid coordinates, azimuth and altitude, the manual
+list, the survey mask where applicable, and the sample rules above.
+Repeated jumps and spikes can flag an endpoint on days with 18 valid hours.
+Low variation requires at least five well-sampled days. Short steady
+periods alone do not establish a stuck sensor.
+
+All maps and diagnostics in the call share the decision. Each fetched
+sample still has to pass the normal checks, and inference requires a
+complete sequence. A failed InfluxDB assessment query stops the historical
+run. The decision is discarded after the call.
+
+Filtering never edits source observations or SQL metadata. The separate
+prediction writer can write derived values to the configured output
+bucket during historical and continuous runs. Keep `enable_write = false` in `[influx_write]` for file-only processing.
+
+**Continuous runs** also reassess temperature sensors at startup and once
+per UTC day by default. These settings belong to the existing CML section.
+
+```ini
+[cml]
+exclude_cmls_path =
+realtime_quality_enabled = true
+quality_window_days = 14
+quality_refresh_days = 1
+```
+
+The screen reads the last temperature in each hour of the previous 14
+complete UTC days. It caches daily summaries in memory. A restart reloads
+the full window. The next daily refresh normally reads just one new day.
+The first map may take longer while the initial queries run.
+
+An endpoint and observed radio family need 18 valid hours per sampled day
+and at least 70% of days sampled (10 of 14, minimum five). With less
+evidence the periodic check leaves the endpoint to the normal window checks.
+The temperature rules adapted from `cml_data_analysis` flag an endpoint if
+
+- daily range is at most 1 ?C on at least 70% of sampled days,
+- median daily range is at most 2 ?C and the 5th to 95th percentile spread
+  of daily medians is at most 4 ?C, or
+- at least 20% of sampled days have four hourly jumps of 12 ?C or more,
+  or two isolated spikes of at least 8 ?C returning within 2 ?C.
+
+A flag removes both sides of that link and radio family from the current
+prediction and diagnostics, including model history. A later successful
+screen can restore them. A failed refresh retains the last successful
+decision and retries next hour. With no previous result, only the normal
+checks and any manual list apply. This screen does not verify physical
+hardware assignments. Historical runs skip the rolling assessment.
+The annual decisions never extend outside the survey dates.
+
+For a new survey, follow
 `cml_data_analysis/experiments/05_filtering.md`, update the UTC bounds in
 `quality.py`, export filename, expected counts and tests, then rebuild.
 To reproduce this release from the sibling repository and test offline, run

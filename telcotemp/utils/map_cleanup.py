@@ -1,6 +1,6 @@
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -30,12 +30,12 @@ class MapCleanup:
         
         timestamp_str = match.group(1)
         try:
-            return datetime.strptime(timestamp_str, "%Y-%m-%d_%H%M")
+            return datetime.strptime(timestamp_str, "%Y-%m-%d_%H%M").replace(tzinfo=timezone.utc)
         except ValueError:
             self.logger.warning(f"Failed to parse timestamp from filename: {filename}")
             return None
 
-    def cleanup_directory(self, directory_path):
+    def cleanup_directory(self, directory_path, *, dated=False):
         """
         Remove files older than retention_days from specified directory.
         
@@ -49,7 +49,7 @@ class MapCleanup:
             self.logger.warning(f"Directory does not exist: {directory_path}")
             return
 
-        cutoff_date = datetime.now() - timedelta(days=self.retention_days)
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=self.retention_days)
         removed_count = 0
         skipped_count = 0
 
@@ -58,12 +58,11 @@ class MapCleanup:
             f"(removing files older than {self.retention_days} days)"
         )
 
-        for filename in os.listdir(directory_path):
-            if not filename.endswith('.png'):
+        pattern = "[0-9][0-9][0-9][0-9]-[0-9][0-9]/[0-9][0-9]/*.png" if dated else "*.png"
+        for file_path in Path(directory_path).glob(pattern):
+            if not file_path.is_file():
                 continue
-
-            file_path = os.path.join(directory_path, filename)
-            
+            filename = file_path.name
             # Parse timestamp from filename
             file_timestamp = self.parse_timestamp_from_filename(filename)
             
@@ -96,14 +95,9 @@ class MapCleanup:
 
         paths = self.config.get_paths()
         
-        # Clean CML output directory
-        cml_dir = paths.get("cml_dir")
-        if cml_dir:
-            self.cleanup_directory(cml_dir)
-        
-        # Clean Meteo output directory
-        meteo_dir = paths.get("meteo_dir")
-        if meteo_dir:
-            self.cleanup_directory(meteo_dir)
+        for product in (paths.get("cml_dir"), paths.get("meteo_dir")):
+            if product:
+                self.cleanup_directory(product)
+                self.cleanup_directory(self.config.realtime_dir(product), dated=True)
 
         self.logger.info("Map cleanup finished")

@@ -1,5 +1,3 @@
-import os
-import sys
 import numpy as np
 from rasterio.transform import rowcol
 from pyproj import Transformer
@@ -9,18 +7,6 @@ from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
 from sklearn.svm import SVR
 import warnings
 from scipy.linalg import LinAlgWarning
-from contextlib import contextmanager
-
-
-@contextmanager
-def suppress_stdout():
-    old = sys.stdout
-    try:
-        with open(os.devnull, "w") as f:
-            sys.stdout = f
-            yield
-    finally:
-        sys.stdout = old
 
 
 class SpatialInterpolator:
@@ -130,35 +116,6 @@ class SpatialInterpolator:
             fallback,
         )
 
-    def _prepare_prediction_grid(
-        self, grid_x, grid_y, elevation_data, transform_matrix, crs, rep_crs, fallback
-    ):
-        """
-        Prepares the prediction grid for regression kriging.
-
-        :param grid_x: X-coordinates of the grid.
-        :param grid_y: Y-coordinates of the grid.
-        :param elevation_data: 2D array of elevation data.
-        :param transform_matrix: Affine transformation matrix for the raster.
-        :param crs: Coordinate reference system of the raster.
-        :param rep_crs: Coordinate reference system of the grid.
-        :param fallback: Mean elevation to fill missing data in the grid.
-        :return: Tuple of elevation data and coordinates for the prediction grid.
-        """
-        to_raster = self._get_transformer(rep_crs, crs)
-        grid_x_flat = grid_x.ravel()
-        grid_y_flat = grid_y.ravel()
-        grid_x_raster, grid_y_raster = to_raster.transform(grid_x_flat, grid_y_flat)
-
-        rows, cols = rowcol(transform_matrix, grid_x_raster, grid_y_raster)
-        rows = np.clip(np.floor(rows).astype(int), 0, elevation_data.shape[0] - 1)
-        cols = np.clip(np.floor(cols).astype(int), 0, elevation_data.shape[1] - 1)
-        grid_elev = elevation_data[rows, cols]
-
-        grid_elev = np.nan_to_num(grid_elev, nan=fallback)
-
-        return grid_elev.reshape(-1, 1), np.c_[grid_x_raster, grid_y_raster]
-
     def get_prediction_grid_context(
         self, rep, geo_proc, elevation_data, transform_matrix, crs
     ):
@@ -184,9 +141,8 @@ class SpatialInterpolator:
         mask = geo_proc.create_mask(rep, grid_x, grid_y)
 
         to_raster = self._get_transformer(rep_crs, crs)
-        grid_x_flat = grid_x.ravel()
-        grid_y_flat = grid_y.ravel()
-        grid_x_raster, grid_y_raster = to_raster.transform(grid_x_flat, grid_y_flat)
+        # Avoid transforming, sampling and kriging grid cells outside Czechia.
+        grid_x_raster, grid_y_raster = to_raster.transform(grid_x[mask], grid_y[mask])
         rows, cols = rowcol(transform_matrix, grid_x_raster, grid_y_raster)
         rows = np.clip(np.floor(rows).astype(int), 0, elevation_data.shape[0] - 1)
         cols = np.clip(np.floor(cols).astype(int), 0, elevation_data.shape[1] - 1)
@@ -257,25 +213,19 @@ class SpatialInterpolator:
             rk = RegressionKriging(
                 regression_model=regression_model,
                 variogram_model=self.variogram_model,
-                n_closest_points=self.nlags,
+                nlags=self.nlags,
+                n_closest_points=min(self.nlags, len(coords_train)),
             )
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=LinAlgWarning)
-                with suppress_stdout():
-                    rk.fit(X_train, coords_train, temp)
+                rk.fit(X_train, coords_train, temp)
 
             X_pred = np.nan_to_num(
                 grid_ctx["grid_elev_template"], nan=mean_elev
             ).reshape(-1, 1)
             coords_pred = grid_ctx["coords_pred"]
-            with suppress_stdout():
-                grid_predicted_temp = rk.predict(X_pred, coords_pred).reshape(
-                    grid_x.shape
-                )
-
-            grid_predicted_temp = np.where(
-                mask.reshape(grid_x.shape), grid_predicted_temp, np.nan
-            )
+            grid_predicted_temp = np.full(grid_x.shape, np.nan)
+            grid_predicted_temp[mask] = rk.predict(X_pred, coords_pred).ravel()
             return grid_x, grid_y, grid_predicted_temp
 
         except Exception as e:

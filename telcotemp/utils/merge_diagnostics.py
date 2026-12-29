@@ -1,16 +1,22 @@
 from __future__ import annotations
 
-import glob
+import argparse
 import os
 from pathlib import Path
 
 import pandas as pd
 
+from telcotemp.core.config import AppConfig
 from telcotemp.utils.diagnostics import plot_bias_vs_sun, plot_bias_vs_hour
 
 
 def merge_bias_csvs(bias_dir: str, out_csv: str) -> pd.DataFrame:
-    files = sorted(glob.glob(os.path.join(bias_dir, "bias_*.csv")))
+    root = Path(bias_dir)
+    # Only hourly data, excluding summaries and previous merged reports.
+    files = sorted([
+        *root.glob("bias_[0-9]*.csv"),
+        *root.glob("????-??/??/bias_[0-9]*.csv"),
+    ])
     if not files:
         raise FileNotFoundError(f"No bias_*.csv found in: {bias_dir}")
 
@@ -24,7 +30,7 @@ def merge_bias_csvs(bias_dir: str, out_csv: str) -> pd.DataFrame:
     if "t10" in out.columns:
         out["t10"] = pd.to_datetime(out["t10"])
         out = out.sort_values("t10")
-        out = out.drop_duplicates(subset=["t10"], keep="last")
+        out = out.drop_duplicates(subset=["t10", "ID"] if "ID" in out else ["t10"], keep="last")
     else:
         if "Time" in out.columns:
             out["Time"] = pd.to_datetime(out["Time"])
@@ -37,7 +43,13 @@ def merge_bias_csvs(bias_dir: str, out_csv: str) -> pd.DataFrame:
 
 
 def main():
-    bias_dir = "outputs_diagnostics"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--realtime", action="store_true", help="Merge dated realtime reports")
+    args = parser.parse_args()
+    config = AppConfig()
+    bias_dir = config.get_diagnostics_config()["bias_report_dir"]
+    if args.realtime:
+        bias_dir = config.realtime_dir(bias_dir)
     out_dir = bias_dir
 
     merged_csv = os.path.join(out_dir, "bias_merged.csv")

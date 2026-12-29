@@ -1,6 +1,8 @@
 import ast
 import configparser
 import os
+from datetime import timezone
+from pathlib import Path
 
 
 class AppConfig:
@@ -22,7 +24,7 @@ class AppConfig:
         path = os.path.join(self.config_dir, filename)
         if not os.path.exists(path):
             raise FileNotFoundError(f"Config file {path} does not exist.")
-        cfg.read(path, encoding="utf-8")
+        cfg.read(path, encoding="utf-8-sig")
         return cfg
 
     # --- APP ---
@@ -62,6 +64,14 @@ class AppConfig:
             "color_scale_dir": p.get("color_scale_dir", "configs"),
         }
         return paths
+
+    def realtime_dir(self, product_dir, timestamp=None):
+        """Resolve the product root or the UTC observation day below it."""
+        root = Path(self.config["paths"].get("output_root", "images")) / product_dir
+        if timestamp is None:
+            return root
+        utc = timestamp.astimezone(timezone.utc)
+        return root / utc.strftime("%Y-%m") / utc.strftime("%d")
 
     def get_cleanup_config(self):
         """Get map cleanup configuration."""
@@ -144,6 +154,18 @@ class AppConfig:
             "bias_offset": float(ml.get("bias_offset", "0.0")),
         }
 
+    def get_cml_config(self):
+        """Returns CML-specific runtime filtering config."""
+        if "cml" not in self.config:
+            return {
+                "exclude_cmls_path": "",
+            }
+
+        cml = self.config["cml"]
+        return {
+            "exclude_cmls_path": cml.get("exclude_cmls_path", ""),
+        }
+
     # --- DATABASE / MYSQL ---
     def get_database_credentials(self):
         """For CML mode compatibility."""
@@ -188,9 +210,10 @@ class AppConfig:
         Check if saving intermediate grids is enabled.
         Returns False by default.
         """
-        if "debug" in self.config:
-            return self.config["debug"].getboolean("save_grids", False)
-        return False
+        return self.config.getboolean(
+            "debug", "save_grids",
+            fallback=self.config.getboolean("grid", "save_grids", fallback=False),
+        )
 
     # --- INFLUX ---
     def get_influx_config(self, operation="read"):

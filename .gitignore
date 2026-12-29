@@ -29,6 +29,7 @@ configs/*.ini
 *.log.*
 
 # Output directories
+/images/
 outputs_web/
 outputs_cml/
 outputs_meteo/
@@ -36,7 +37,12 @@ outputs_raw/
 outputs_diagnostics/
 saved_grids/
 poster/
+latex/
 
 # OS
 .DS_Store
 Thumbs.db
+
+_backup/
+report_docs/
+cml_info/

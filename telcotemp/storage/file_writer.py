@@ -13,20 +13,26 @@ class FileWriter:
         # Enable saving based on config for both modes
         if config.is_grid_saving_enabled():
             self.save_dir = paths.get("saved_grids_dir", "saved_grids")
-            os.makedirs(self.save_dir, exist_ok=True)
         else:
             self.save_dir = None
 
-    def save_grid(self, grid_x, grid_y, grid_z, image_name):
+    def save_grid(self, grid_x, grid_y, grid_z, image_name, *, realtime_time=None):
         """Save grid as .npz file."""
         if self.save_dir is None:
             # Saving is disabled in the config
             return
 
         base_name = os.path.splitext(image_name)[0]
-        file_path = os.path.join(self.save_dir, f"{base_name}.npz")
+        directory = self.save_dir
+        if realtime_time is not None:
+            # Both products may have identical timestamps and median temperatures.
+            directory = self.config.realtime_dir(
+                os.path.join(directory, self.config.mode), realtime_time
+            )
+        file_path = os.path.join(directory, f"{base_name}.npz")
 
         try:
+            os.makedirs(directory, exist_ok=True)
             np.savez_compressed(
                 file_path, grid_x=grid_x, grid_y=grid_y, grid_z=grid_z
             )

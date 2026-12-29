@@ -1,4 +1,4 @@
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from telcotemp.data_sources.base import MetadataProvider
 import time
 
@@ -24,57 +24,35 @@ class CMLMetadataProvider(MetadataProvider):
         )
 
         if missing:
-            placeholders = ",".join([f"'{ip}'" for ip in missing])
-
             try:
-                with self.engine.connect() as conn:
-                    result = conn.execute(self._query_with_measurement_mapping(placeholders))
-
-                    for row in result:
-                        self._cache[row.ip] = {
-                            "link_id": row.link_id,
-                            "technology": row.technology,
-                            "side": row.side,
-                            "azimuth": row.azimuth,
-                            "altitude": row.altitude,
-                            "lat": row.lat,
-                            "lon": row.lon,
-                        }
-
-                    self.logger.debug(
-                        f"Fetched metadata for {len(self._cache) - len(cached)} new IPs"
-                    )
-
-            except Exception as e:
-                self.logger.warning(
-                    "Mapped technology metadata query failed, falling back to raw technology values: %s",
-                    e,
-                )
+                self._load_missing(self._query_with_measurement_mapping(), missing)
+            except Exception as exc:
+                self.logger.warning("Mapped metadata query failed, using fallback: %s", exc)
                 try:
-                    with self.engine.connect() as conn:
-                        result = conn.execute(self._fallback_query(placeholders))
-
-                        for row in result:
-                            self._cache[row.ip] = {
-                                "link_id": row.link_id,
-                                "technology": row.technology,
-                                "side": row.side,
-                                "azimuth": row.azimuth,
-                                "altitude": row.altitude,
-                                "lat": row.lat,
-                                "lon": row.lon,
-                            }
+                    self._load_missing(self._fallback_query(), missing)
                 except Exception as fallback_error:
-                    self.logger.error(f"Error fetching metadata: {fallback_error}")
+                    self.logger.error("Error fetching metadata: %s", fallback_error)
 
         elapsed = time.perf_counter() - t0
         self.logger.debug(f"Metadata fetch completed in {elapsed:.3f}s")
 
-        return self._cache
+        return {ip: self._cache[ip] for ip in ips if self._cache.get(ip)}
 
-    def _query_with_measurement_mapping(self, placeholders):
+    def _load_missing(self, query, missing):
+        found = {}
+        with self.engine.connect() as conn:
+            query = query.bindparams(bindparam("ips", expanding=True))
+            for row in conn.execute(query, {"ips": missing}):
+                if row.ip in found:
+                    self.logger.warning("Ignoring ambiguous SQL endpoint assignment")
+                    found[row.ip] = None
+                else:
+                    found[row.ip] = dict(row._mapping)
+        self._cache.update(found)
+
+    def _query_with_measurement_mapping(self):
         return text(
-            f"""
+            """
                 SELECT
                     l.ID AS link_id,
                     COALESCE(
@@ -100,13 +78,13 @@ class CMLMetadataProvider(MetadataProvider):
                 LEFT JOIN cml_metadata.technologies t ON t.ID = l.technology
                 LEFT JOIN cml_metadata.technologies_influx_mapping m ON t.influx_mapping_ID = m.ID
                 LEFT JOIN cml_metadata.show_technologies st ON st.ID = l.technology
-                WHERE x.ip IN ({placeholders})
+                WHERE x.ip IN :ips
             """
         )
 
-    def _fallback_query(self, placeholders):
+    def _fallback_query(self):
         return text(
-            f"""
+            """
                 SELECT
                     l.ID AS link_id,
                     l.technology AS technology,
@@ -125,6 +103,6 @@ class CMLMetadataProvider(MetadataProvider):
                     FROM cml_metadata.links
                 ) x ON x.ID = l.ID
                 JOIN cml_metadata.sites s ON s.id = x.site_id
-                WHERE x.ip IN ({placeholders})
+                WHERE x.ip IN :ips
             """
         )

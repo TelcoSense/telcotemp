@@ -72,7 +72,7 @@ class MapVisualizer:
             # save_path = os.path.join(output_dir, f"{base_name}_{vmin}_{vmax}{ext}")
             save_path = os.path.join(output_dir, f"{base_name}{ext}")
 
-            plt.savefig(
+            fig.savefig(
                 save_path,
                 format="png",
                 dpi=150,

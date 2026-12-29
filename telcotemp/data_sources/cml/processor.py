@@ -1,6 +1,8 @@
 from telcotemp.data_sources.base import DataSource
+from .quality import filter_samples
 from .influx_reader import CMLInfluxReader
 from pyproj import Transformer
+from pathlib import Path
 import pandas as pd
 import numpy as np
 
@@ -12,6 +14,7 @@ class CMLDataSource(DataSource):
         super().__init__(config, logger)
         self.influx_reader = CMLInfluxReader(config, logger)
         self.metadata_provider = metadata_provider
+        self.exclude_cml_ids = self._load_excluded_cml_ids()
 
         (
             self.geo_proc,
@@ -23,19 +26,54 @@ class CMLDataSource(DataSource):
         self._to_map_crs = Transformer.from_crs("EPSG:4326", self.crs, always_xy=True)
         self._location = self.config.get_location()
 
+    def _load_excluded_cml_ids(self):
+        if not hasattr(self.config, "get_cml_config"):
+            return set()
+
+        path_value = self.config.get_cml_config().get("exclude_cmls_path", "").strip()
+        if not path_value:
+            return set()
+
+        path = Path(path_value)
+        if not path.is_absolute():
+            config_dir = Path(getattr(self.config, "config_dir", "configs")).resolve()
+            candidates = [
+                Path.cwd() / path,
+                config_dir.parent / path,
+                config_dir / path,
+            ]
+            path = next((candidate for candidate in candidates if candidate.exists()), candidates[0])
+
+        if not path.exists():
+            self.logger.warning("Configured CML exclude list does not exist: %s", path)
+            return set()
+
+        try:
+            excluded = pd.read_csv(path, dtype=str)
+            if len(excluded.columns) == 1 and excluded.columns[0].strip().isdigit():
+                excluded = pd.read_csv(path, dtype=str, header=None)
+        except Exception as exc:
+            self.logger.warning("Could not read CML exclude list %s: %s", path, exc)
+            return set()
+
+        if excluded.empty:
+            return set()
+
+        column = "link_id" if "link_id" in excluded.columns else excluded.columns[0]
+        cml_ids = {
+            str(value).strip()
+            for value in excluded[column].dropna()
+            if str(value).strip()
+        }
+        self.logger.info("Loaded %d excluded CML link IDs from %s", len(cml_ids), path)
+        return cml_ids
+
     def fetch_data(self, start_time, end_time):
         """Fetch CML data from InfluxDB."""
         return self.influx_reader.read(start_time, end_time)
 
     def prepare_data(self, df, filter_ids=None):
-        """
-        Prepare CML data:
-        1. Enrich with metadata
-        2. Add daylight flag
-        3. Add time features
-        4. Transform coordinates
-        5. Filter by link_ids if provided
-        """
+        """Join SQL endpoints, screen paired observations and compute model features."""
         if df.empty:
             return df
 
@@ -70,7 +108,7 @@ class CMLDataSource(DataSource):
                 "Side",
             ],
         )
-        df = df.merge(metadata_df, on="IP", how="left")
+        df = df.merge(metadata_df, on="IP", how="inner", validate="many_to_one")
 
         # Drop rows without metadata
         df = df.dropna(subset=["Latitude", "Longitude", "Link_ID"])
@@ -79,10 +117,38 @@ class CMLDataSource(DataSource):
             self.logger.warning("No data after metadata enrichment")
             return df
 
+        df["Link_ID"] = df["Link_ID"].astype("int64")
+        link_ids = df["Link_ID"].astype(str)
+        if self.exclude_cml_ids:
+            before = len(df)
+            df = df[~link_ids.isin(self.exclude_cml_ids)]
+            removed = before - len(df)
+            if removed:
+                self.logger.info(
+                    "Excluded %d records from %d configured bad CML link IDs",
+                    removed,
+                    len(self.exclude_cml_ids),
+                )
+
+        if df.empty:
+            self.logger.warning("No data after CML exclude-list filtering")
+            return df
+
         # Filter by link_ids if provided
         if filter_ids:
-            df = df[df["Link_ID"].isin(filter_ids)]
+            filter_id_set = {str(fid).strip() for fid in filter_ids if str(fid).strip()}
+            df = df[df["Link_ID"].astype(str).isin(filter_id_set)]
             self.logger.info(f"Filtered to {len(df)} records for specified link_ids")
+
+        if df.empty:
+            self.logger.warning("No data after specified link_id filtering")
+            return df
+
+        before = len(df)
+        df = filter_samples(df)
+        self.logger.info("CML quality checks retained %d of %d rows", len(df), before)
+        if df.empty:
+            return df
 
         # Add daylight flag
         from telcotemp.utils.time_utils import is_daylight
@@ -106,17 +172,10 @@ class CMLDataSource(DataSource):
         df["Y"] = ys
 
         # Calculate elevation from DEM for each point
-        x_raster, y_raster = self._to_map_crs.transform(
-            df["Longitude"].to_numpy(), df["Latitude"].to_numpy()
-        )
-
-        # Get raster indices using inverse affine transformation
-        inv_affine = ~self.transform_matrix
-        cols_f, rows_f = inv_affine * (x_raster, y_raster)
-
-        # Round to nearest integer indices
-        cols_i = np.rint(cols_f).astype(np.int64)
-        rows_i = np.rint(rows_f).astype(np.int64)
+        cols_f, rows_f = (~self.transform_matrix) * (xs, ys)
+        # Affine coordinates refer to pixel corners, as in rasterio.rowcol.
+        cols_i = np.floor(cols_f).astype(np.int64)
+        rows_i = np.floor(rows_f).astype(np.int64)
 
         # Check bounds
         h, w = self.elevation_data.shape

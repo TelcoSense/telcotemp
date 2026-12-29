@@ -25,6 +25,9 @@ spatial_match_radius_m = 10000
 
 ; FILE PATHS CONFIGURATION
 [paths]
+; Continuous output: output_root / product directory / YYYY-MM / DD (UTC).
+; Absolute product directories override this root. Historical runs stay flat.
+output_root = images
 country_file = country_data/czech_republic.json
 dem_tif = country_data/elevation_data.tif
 meteo_dir =  outputs_meteo
@@ -75,6 +78,13 @@ merge_roofs = true
 roof_merge_distance_m = 15
 bias_offset = 0.0
 
+; CML QUALITY FILTERING
+[cml]
+; Optional CSV with a link_id column. Matching Link_ID values are excluded after
+; metadata enrichment and before ML inference.
+; Historical hour masks and paired sample checks apply automatically.
+exclude_cmls_path =
+
 ; GRID COMPUTATION CONFIGURATION
 [grid]
 x_points = 500
@@ -123,7 +133,7 @@ range = -2h
 [influx_read]
 bucket = realtime_cbl
 measurements = 1s10, ceragon_ip_20, summit, summit_bt
-fields = Teplota, PrijimanaUroven
+fields = Teplota, PrijimanaUroven, Signal
 tag_device = agent_host
 field_temperature = Teplota
 field_signal = PrijimanaUroven

@@ -798,12 +798,15 @@ def _find_window_end_indices(
 
     expected_delta_ns = pd.Timedelta(minutes=sample_minutes).value
     group_values = df[group_col].to_numpy(copy=False)
-    time_values = df[time_col].array.asi8
+    time_values = df[time_col].to_numpy(dtype="datetime64[ns]").view("i8")
 
     transition_ok = (
         (group_values[1:] == group_values[:-1])
         & (np.diff(time_values) == expected_delta_ns)
     )
+    if "Model" in df:
+        models = df["Model"].to_numpy()
+        transition_ok &= models[1:] == models[:-1]
     pair_positions = np.arange(transition_ok.size, dtype=np.int64)
     last_break = np.maximum.accumulate(np.where(~transition_ok, pair_positions, -1))
     consecutive_pairs = np.where(transition_ok, pair_positions - last_break, 0)

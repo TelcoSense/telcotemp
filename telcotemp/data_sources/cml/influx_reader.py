@@ -16,7 +16,9 @@ class CMLInfluxReader(InfluxReader):
         self.org = influx_cfg["org"]
         self.bucket = influx_cfg["bucket"]
         self.measurements = influx_cfg["measurements"]
-        self.fields = influx_cfg["fields"]
+        self.temperature = influx_cfg["field_temperature"]
+        self.signal = influx_cfg["field_signal"]
+        self.fields = list(dict.fromkeys([*influx_cfg["fields"], self.temperature, self.signal, "Signal"]))
         self.window = influx_cfg["window"]
         self.tag_device = influx_cfg["tag_device"]
 
@@ -42,28 +44,27 @@ class CMLInfluxReader(InfluxReader):
             return pd.DataFrame()
 
         df = pd.concat(frames, ignore_index=True)
-        drop_columns = [
-            column
-            for column in ["result", "table", "_start", "_stop", "_measurement"]
-            if column in df.columns
-        ]
-        if drop_columns:
-            df = df.drop(columns=drop_columns)
-
-        df.rename(
-            columns={
-                "_time": "Time",
-                self.tag_device: "IP",
-                "Teplota": "Temperature_MW",
-                "PrijimanaUroven": "Signal",
-            },
-            inplace=True,
-        )
-        df["Time"] = pd.to_datetime(df["Time"], utc=True)
-        df = df.sort_values(["Time", "IP"]).reset_index(drop=True)
-
+        df = self._pivot_samples(df)
         self.logger.info(f"Fetched {len(df)} CML records")
         return df
+
+    def _pivot_samples(self, df):
+        # Keep series distinct through aggregation so competing collectors or
+        # interfaces cannot silently overwrite one another in a Flux pivot.
+        df = df.rename(columns={"_time": "Time", self.tag_device: "IP",
+                                "_measurement": "Model"})
+        df["Time"] = pd.to_datetime(df["Time"], utc=True)
+        ceragon = df["Model"].isin(["ceragon_ip_20", "ceragon_ip_50"])
+        rx = df["_field"].eq("Signal").where(ceragon, df["_field"].eq(self.signal))
+        df = df.loc[rx | df["_field"].eq(self.temperature)].copy()
+        df["kind"] = df["_field"].eq(self.temperature).map(
+            {True: "Temperature_MW", False: "Signal"}
+        )
+        keys = ["Time", "IP", "Model"]
+        df = df.loc[~df.duplicated(keys + ["kind"], keep=False)]
+        return (df.pivot(index=keys, columns="kind", values="_value")
+                .reindex(columns=["Temperature_MW", "Signal"])
+                .rename_axis(columns=None).reset_index())
 
     def _build_query(self, start_time, end_time):
         """Build Flux query."""
@@ -80,12 +81,7 @@ class CMLInfluxReader(InfluxReader):
                   |> range(start: {start_iso}, stop: {end_iso})
                   |> filter(fn: (r) => {measurements})
                   |> filter(fn: (r) => {fields})
-                  |> aggregateWindow(every: {self.window}, fn: mean, createEmpty: false)
-                  |> keep(columns: ["_time", "_field", "_value", "{self.tag_device}"])
-                  |> group(columns: ["{self.tag_device}"])
-                  |> pivot(
-                    rowKey: ["_time", "{self.tag_device}"],
-                    columnKey: ["_field"],
-                    valueColumn: "_value"
-                  )
+                  |> aggregateWindow(every: {self.window}, fn: mean, createEmpty: false, timeSrc: "_start")
+                  |> keep(columns: ["_time", "_measurement", "_field", "_value", "{self.tag_device}"])
+                  |> group(columns: [])
             """

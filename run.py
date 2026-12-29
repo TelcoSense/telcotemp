@@ -69,7 +69,8 @@ class Application:
             traceback.print_exc()
             sys.exit(1)
 
-    def parse_arguments(self):
+    @staticmethod
+    def parse_arguments():
         """Parse command line arguments."""
         parser = argparse.ArgumentParser(
             description="TelcoTemp - Unified temperature mapping from CML, weather stations, or both",
@@ -86,7 +87,7 @@ Examples:
   python run.py --start_time "2024-01-01 00:00" --end_time "2024-01-02 00:00"
   
   # CML mode only
-  python marunin.py --mode cml --start_time "2024-01-01 00:00" --end_time "2024-01-02 00:00"
+  python run.py --mode cml --start_time "2024-01-01 00:00" --end_time "2024-01-02 00:00"
   
   # Meteo mode only
   python run.py --mode meteo --start_time "2024-01-01 00:00" --end_time "2024-01-02 00:00"
@@ -138,12 +139,26 @@ Examples:
             help="Run in continuous mode (process every hour)",
         )
 
-        return parser.parse_args()
+        args = parser.parse_args()
+        if args.start_time is not None or args.end_time is not None:
+            if not (args.start_time and args.end_time):
+                parser.error("--start_time and --end_time must be supplied together")
+            if args.continuous or args.first_run:
+                parser.error("Choose either an explicit UTC range or a runtime mode")
+            try:
+                start, end = [datetime.datetime.strptime(t, "%Y-%m-%d %H:%M")
+                              for t in (args.start_time, args.end_time)]
+            except ValueError:
+                parser.error("Use YYYY-MM-DD HH:00 for UTC times")
+            if start.minute or end.minute or start >= end:
+                parser.error("Use whole UTC hours with start strictly before end")
+        return args
 
-    def run(self):
+    def run(self, args=None):
         """Run the application."""
         try:
-            args = self.parse_arguments()
+            if args is None:
+                args = self.parse_arguments()
 
             # Update mode if specified and different
             if args.mode != self.config.mode:
@@ -276,8 +291,9 @@ Examples:
 
 def main():
     """Main entry point."""
-    app = Application()
-    app.run()
+    args = Application.parse_arguments()
+    app = Application(mode=args.mode)
+    app.run(args)
 
 
 if __name__ == "__main__":

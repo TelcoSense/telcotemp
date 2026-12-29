@@ -86,7 +86,7 @@ class MeteoInfluxReader(InfluxReader):
 from(bucket: "{self.bucket}")
   |> range(start: {start_iso}, stop: {end_iso})
   |> filter(fn: (r) => {measurements_filter})
-  |> aggregateWindow(every: {self.window}, fn: mean, createEmpty: false)
+  |> aggregateWindow(every: {self.window}, fn: mean, createEmpty: false, timeSrc: "_start")
   |> keep(columns: ["_time", "_value", "_field"])
   |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
 """

@@ -335,11 +335,11 @@ class CalculationEngine:
             X_pred = np.nan_to_num(
                 grid_ctx["grid_elev_template"], nan=mean_elev
             ).reshape(-1, 1)
-            grid_pred = model.predict(X_pred).reshape(grid_x.shape)
-            grid_pred = np.where(mask.reshape(grid_x.shape), grid_pred, np.nan)
+            grid_pred = np.full(grid_x.shape, np.nan)
+            grid_pred[mask] = model.predict(X_pred).ravel()
             return grid_x, grid_y, grid_pred
 
-    def process_time_range(self, start_time, end_time, filter_ids=None):
+    def process_time_range(self, start_time, end_time, filter_ids=None, *, realtime=False):
         current_time = start_time
 
         while current_time < end_time:
@@ -462,6 +462,9 @@ class CalculationEngine:
                     else paths.get("meteo_dir")
                 )
 
+                if realtime:
+                    output_dir = self.config.realtime_dir(output_dir, image_time)
+
                 self.visualizer.plot(
                     grid_x, grid_y, grid_z, self.czech_rep, image_name, output_dir
                 )
@@ -470,7 +473,10 @@ class CalculationEngine:
                 if self.influx_writer and self.mode == "cml":
                     self.influx_writer.write(df)
 
-                self.file_writer.save_grid(grid_x, grid_y, grid_z, image_name)
+                self.file_writer.save_grid(
+                    grid_x, grid_y, grid_z, image_name,
+                    realtime_time=image_time if realtime else None,
+                )
 
                 self.logger.debug(
                     f"[{self.mode.upper()}] Successfully processed {current_time}"
@@ -566,6 +572,7 @@ class CalculationEngine:
                     safe_processing_time,
                     safe_processing_time + timedelta(hours=1),
                     filter_ids,
+                    realtime=True,
                 )
                 last_processed_time = safe_processing_time
             else:
@@ -640,7 +647,7 @@ class CombinedCalculationEngine:
         return target_time + timedelta(hours=1, minutes=30)
 
     def process_time_range(
-        self, start_time, end_time, cml_filter_ids=None, meteo_filter_ids=None
+        self, start_time, end_time, cml_filter_ids=None, meteo_filter_ids=None, *, realtime=False
     ):
         self.logger.info(
             f"[COMBINED] Processing time range: {start_time} to {end_time}"
@@ -657,23 +664,27 @@ class CombinedCalculationEngine:
             )
 
             available_at = self._get_meteo_available_time(hour_start)
-            now = datetime.now().replace(tzinfo=hour_start.tzinfo)
+            now = datetime.now(hour_start.tzinfo)
 
             if now < available_at:
                 self.logger.warning(
                     f"[COMBINED] Meteo data not yet available (available at {available_at.strftime('%H:%M')}). "
                     f"Processing CML only for now."
                 )
-                self.cml_engine.process_time_range(hour_start, hour_end, cml_filter_ids)
+                self.cml_engine.process_time_range(
+                    hour_start, hour_end, cml_filter_ids, realtime=realtime
+                )
             else:
                 cml_thread = threading.Thread(
                     target=self.cml_engine.process_time_range,
                     args=(hour_start, hour_end, cml_filter_ids),
+                    kwargs={"realtime": realtime},
                     name="CML-Thread",
                 )
                 meteo_thread = threading.Thread(
                     target=self.meteo_engine.process_time_range,
                     args=(hour_start, hour_end, meteo_filter_ids),
+                    kwargs={"realtime": realtime},
                     name="Meteo-Thread",
                 )
 
@@ -688,12 +699,16 @@ class CombinedCalculationEngine:
                 if diag_conf["enable_bias_report"]:
                     self.logger.info("[COMBINED] Bias report enabled")
                     out_dir = diag_conf["bias_report_dir"]
+                    if realtime:
+                        out_dir = self.config.realtime_dir(out_dir, hour_start)
                     report = run_bias_report(
                         cml_engine=self.cml_engine,
                         meteo_engine=self.meteo_engine,
                         start_time=hour_start,
                         end_time=hour_end,
                         out_dir=out_dir,
+                        cml_filter_ids=cml_filter_ids,
+                        meteo_filter_ids=meteo_filter_ids,
                         spatial_match_enabled=diag_conf["spatial_match_enabled"],
                         spatial_match_radius_m=diag_conf["spatial_match_radius_m"],
                     )
@@ -808,6 +823,7 @@ class CombinedCalculationEngine:
                     safe_start_time + timedelta(hours=1),
                     cml_filter_ids,
                     meteo_filter_ids,
+                    realtime=True,
                 )
                 last_processed_time = safe_start_time
             else:

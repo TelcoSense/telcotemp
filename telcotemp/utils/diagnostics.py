@@ -11,7 +11,6 @@ import matplotlib.pyplot as plt
 from pyproj import Transformer
 
 from telcotemp.processing.ml_modeling import (
-    get_ml_prediction_lookback,
     temperature_predict,
 )
 
@@ -295,6 +294,8 @@ def run_bias_report(
     start_time,
     end_time,
     out_dir: str,
+    cml_filter_ids=None,
+    meteo_filter_ids=None,
     spatial_match_enabled: bool = True,
     spatial_match_radius_m: float = 10000.0,
 ) -> BiasReportResult:
@@ -305,12 +306,9 @@ def run_bias_report(
 
     Path(out_dir).mkdir(parents=True, exist_ok=True)
 
-    # Load raw data
-    ml_cfg = cml_engine.config.get_ml()
-    history_start = start_time - get_ml_prediction_lookback(ml_cfg)
-
-    cml_df = cml_engine.data_source.fetch_data(history_start, end_time)
-    cml_df = cml_engine.data_source.prepare_data(cml_df, filter_ids=None)
+    # Use the same filtered history as the map after both worker threads finish.
+    ml_cfg = cml_engine.ml_cfg
+    cml_df = cml_engine._get_prepared_cml_window(start_time, end_time, cml_filter_ids)
 
     cml_df = temperature_predict(
         cml_df,
@@ -320,7 +318,7 @@ def run_bias_report(
     )
 
     met_df = meteo_engine.data_source.fetch_data(start_time, end_time)
-    met_df = meteo_engine.data_source.prepare_data(met_df, filter_ids=None)
+    met_df = meteo_engine.data_source.prepare_data(met_df, filter_ids=meteo_filter_ids)
 
     df_bias = build_bias_timeseries(
         cml_df,

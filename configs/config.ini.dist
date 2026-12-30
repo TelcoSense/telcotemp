@@ -64,6 +64,8 @@ scale_mode = static_chmi
 artifact_dir = telcotemp/neural/artifacts
 ; Choose the model key defined inside artifact.yaml/json.
 ; Model architecture and window settings are read from the artifact metadata.
+; Choices: v7_post (24h, endpoint calibration), lstm_v6 (12h), lstm_gelu (6h).
+; Restart after switching. Keep the 10m Influx window for all three models.
 model_name = lstm_v6
 ; Technologies can be stored inside artifact.yaml/json or inferred from checkpoint metadata.
 ; Optional fallback if you want to read technologies from a file instead:

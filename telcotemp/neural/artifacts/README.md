@@ -1,3 +1,8 @@
+See the [v7_post model card](v7_post.md) for training, calibration, evaluation
+and deployment details. The bundled `artifact.yaml` is the authoritative list.
+The legacy models use `scaler_bundle.json`. The calibrated model uses its own
+checkpoint offsets and outputs degrees Celsius directly.
+
 Place exported model artifacts here, for example:
 
 `telcotemp/neural/artifacts/`
@@ -21,7 +26,7 @@ No architecture-specific fields such as `hidden_size`, `num_layers`, `dropout`,
 The same applies to `technologies` if you store them in `artifact.yaml/json` or in
 checkpoint metadata.
 
-Example `artifact.yaml`:
+Example `artifact.yaml` for the two legacy models:
 
 ```yaml
 default_model: lstm_v6

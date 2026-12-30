@@ -143,7 +143,7 @@ class AppConfig:
             "technologies": technologies,
             "seq_len": ml.get("seq_len"),
             "sample_minutes": ml.get("sample_minutes"),
-            "model_type": ml.get("model_type", "lstm"),
+            "model_type": ml.get("model_type"),
             "hidden_size": ml.get("hidden_size"),
             "num_layers": ml.get("num_layers"),
             "dropout": ml.get("dropout"),

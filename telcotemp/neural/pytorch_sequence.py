@@ -204,6 +204,7 @@ class SequenceRuntimeBundle:
     resolved_model_name: str
     checkpoint_path: str
     checkpoint_model_name: str
+    calibrated: bool = False
 
 
 @dataclass
@@ -487,8 +488,9 @@ def _resolve_artifact_paths_and_config(
         if value not in (None, ""):
             model_cfg[key] = value
 
-    if str(model_cfg.get("type", "lstm")).lower() != "lstm":
-        raise ValueError("Only LSTM artifacts are supported in telcotemp runtime.")
+    kind = str(model_cfg.get("type", "lstm")).lower()
+    if kind not in {"lstm", "calibrated_lstm"}:
+        raise ValueError(f"Unknown temperature model type: {kind}")
 
     required_keys = [
         "hidden_size",
@@ -497,6 +499,8 @@ def _resolve_artifact_paths_and_config(
         "technology_embed_dim",
         "mlp_hidden_size",
     ]
+    if kind == "calibrated_lstm":
+        required_keys = []
     missing = [key for key in required_keys if model_cfg.get(key) in (None, "")]
     if missing:
         raise ValueError(
@@ -686,6 +690,27 @@ def load_runtime_bundle(
         techs = [_normalize_technology_label(item) for item in techs]
     tech_to_idx = {name: idx for idx, name in enumerate(techs)}
 
+    requested_device = str(device or "cpu").lower()
+    resolved_device = (
+        "cuda" if torch.cuda.is_available() else "cpu"
+    ) if requested_device == "auto" else requested_device
+
+    if model_cfg.get("type", "").lower() == "calibrated_lstm":
+        from .v7_post import CalibratedLSTM
+
+        model = CalibratedLSTM.load(
+            ckpt_path, techs, resolved_seq_len, resolved_sample_minutes
+        ).to(resolved_device).eval()
+        return SequenceRuntimeBundle(
+            seq_len=resolved_seq_len, sample_minutes=resolved_sample_minutes,
+            seq_feature_cols=["Temperature_MW", "sun"],
+            static_feature_cols=["Link_ID", "Side", "Azimuth", "Altitude", "Hour", "Day"],
+            tech_to_idx=tech_to_idx, seq_scaler=None, static_scaler=None, target_scaler=None,
+            model=model, device=resolved_device, configured_model_name=configured_model_name,
+            resolved_model_name=resolved_model_name, checkpoint_path=str(ckpt_path),
+            checkpoint_model_name="local_lstm", calibrated=True,
+        )
+
     seq_scaler = None
     static_scaler = None
     target_scaler = None
@@ -694,13 +719,6 @@ def load_runtime_bundle(
         seq_scaler = StandardScaler.from_dict(scaler_payload["seq"])
         static_scaler = StandardScaler.from_dict(scaler_payload["static"])
         target_scaler = StandardScaler.from_dict(scaler_payload["target"])
-
-    requested_device = str(device or "cpu").lower()
-    resolved_device = (
-        "cuda"
-        if requested_device == "auto" and torch.cuda.is_available()
-        else requested_device
-    )
 
     CMLTempLSTM = _build_lstm_model_class()
     seq_feature_cols = _resolve_feature_columns(
@@ -807,6 +825,9 @@ def _find_window_end_indices(
     if "Model" in df:
         models = df["Model"].to_numpy()
         transition_ok &= models[1:] == models[:-1]
+    if "__technology_key" in df:
+        tech = df["__technology_key"].to_numpy()
+        transition_ok &= tech[1:] == tech[:-1]
     pair_positions = np.arange(transition_ok.size, dtype=np.int64)
     last_break = np.maximum.accumulate(np.where(~transition_ok, pair_positions, -1))
     consecutive_pairs = np.where(transition_ok, pair_positions - last_break, 0)
@@ -858,11 +879,8 @@ def _prepare_inference_inputs(
     work = work.sort_values(["__sequence_group", "Time"]).reset_index(drop=True)
 
     seq_array = work[bundle.seq_feature_cols].to_numpy(dtype=np.float32)
-    static_array = work[bundle.static_feature_cols].to_numpy(dtype=np.float32)
     if bundle.seq_scaler is not None:
         seq_array = bundle.seq_scaler.transform(seq_array)
-    if bundle.static_scaler is not None:
-        static_array = bundle.static_scaler.transform(static_array)
 
     tech_idx_array = work["__technology_key"].map(bundle.tech_to_idx).to_numpy(
         dtype=np.int64
@@ -889,7 +907,13 @@ def _prepare_inference_inputs(
         np.float32,
         copy=False,
     )
-    x_static = static_array[window_end_indices].astype(np.float32, copy=False)
+    last = work.iloc[window_end_indices]
+    if bundle.calibrated:
+        x_static = bundle.model.static_inputs(last)
+    else:
+        x_static = last[bundle.static_feature_cols].to_numpy(dtype=np.float32)
+        if bundle.static_scaler is not None:
+            x_static = bundle.static_scaler.transform(x_static)
     tech_idx = tech_idx_array[window_end_indices]
 
     return SequenceInferenceInputs(

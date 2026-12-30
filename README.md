@@ -179,6 +179,14 @@ The current bundled artifact metadata defines:
 - supported technologies: `1s10`, `ceragon_ip_20`, `summit`, `summit_bt`
 - `lstm_gelu`: `seq_len = 36`, `sample_minutes = 10`
 - `lstm_v6`: `seq_len = 72`, `sample_minutes = 10`
+- [`v7_post`](telcotemp/neural/artifacts/v7_post.md) uses 144 ten-minute readings
+  and an endpoint-calibrated LSTM. Its calibration is bundled in `v7_post.pt`.
+
+To switch, change only `[ml] model_name` in `configs/config.ini` and restart
+TelcoTemp. Use `model_name = v7_post` for the 24-hour model or
+`model_name = lstm_v6` to return to the 12-hour model. Keep `group_col = cml_id`
+and the ten-minute input window. Leave architecture and checkpoint overrides unset.
+The hourly map schedule stays the same.
 
 The selected technology labels must match metadata produced for the CML rows.
 Rows whose technology is not present in the model vocabulary are filtered out
@@ -193,7 +201,8 @@ and -110 to -10 dBm inclusive, with Ceragon RX strictly above -99 dBm.
 IP-10 measures indoor temperature and is excluded. These checks follow
 `cml_data_analysis/filter_rules.json` and `scripts/screen_daily.py`.
 A missing window or a radio family change breaks a model sequence. With
-`lstm_v6`, a gap can therefore suppress predictions for nearly 12 hours.
+`lstm_v6`, a gap can suppress predictions for nearly 12 hours. With
+`v7_post`, it can suppress them for nearly 24 hours.
 
 **Historical coverage** runs from 2025-12-24 00:00 UTC up to, but excluding,
 2026-12-24 00:00 UTC. During this period the bundled

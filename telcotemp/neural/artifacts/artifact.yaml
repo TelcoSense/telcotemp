@@ -10,6 +10,15 @@ paths:
   scaler_bundle: scaler_bundle.json
 
 models:
+  v7_post:
+    type: calibrated_lstm
+    checkpoint: v7_post.pt
+    window:
+      seq_len: 144
+      sample_minutes: 10
+    description: Endpoint-calibrated residual LSTM with 24 hourly blocks of six readings
+    training_run: ten_trial/local_lstm
+    model_card: v7_post.md
   lstm_gelu:
     checkpoint: lstm_gelu.pt
     window:
